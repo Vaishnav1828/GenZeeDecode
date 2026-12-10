@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,11 +40,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.model.ContextClassification
 import com.example.core.model.DetectedTerm
 
 @Composable
 fun SuggestionBar(
-    activeDetectedTerm: DetectedTerm?,
+    liveTerms: List<DetectedTerm>,
     clipboardPreview: String?,
     onTermClick: (DetectedTerm) -> Unit,
     onExplainClick: () -> Unit,
@@ -65,7 +67,7 @@ fun SuggestionBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left scrollable area: Live detection or Clipboard hint
+            // Left scrollable area: live, context-aware detections or a clipboard hint
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -73,31 +75,27 @@ fun SuggestionBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (activeDetectedTerm != null) {
-                    // Live typing slang detection chip
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF8B5CF6))
-                            .clickable { onTermClick(activeDetectedTerm) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("slang_suggestion_chip"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                if (liveTerms.isNotEmpty()) {
+                    liveTerms.forEach { term ->
+                        val isUnclear = term.classification == ContextClassification.AMBIGUOUS
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(if (isUnclear) Color(0xFF3F3A56) else Color(0xFF8B5CF6))
+                                .clickable { onTermClick(term) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("slang_suggestion_chip"),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = "${activeDetectedTerm.term.uppercase()} → ${activeDetectedTerm.fullForm ?: activeDetectedTerm.meaning}",
+                                text = if (isUnclear) "${term.originalMatchedText} → unclear, tap to explain"
+                                else "${term.originalMatchedText.uppercase()} → ${term.fullForm ?: term.meaning}",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "${activeDetectedTerm.confidence}%",
-                                color = Color(0xFFDDD6FE),
-                                fontSize = 11.sp
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 260.dp)
                             )
                         }
                     }

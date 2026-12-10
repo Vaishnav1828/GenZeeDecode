@@ -27,16 +27,21 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.example.core.database.SlangDatabase
+import android.text.InputType
 import com.example.core.decoder.MessageDecoder
-import com.example.core.detection.SlangDetector
 import com.example.core.model.DecodeResult
 import com.example.core.model.DetectedTerm
+import com.example.di.AppServices
 import com.example.ui.keyboard.KeyboardView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class GenzDecodeInputMethodService : InputMethodService(),
     LifecycleOwner,
@@ -52,13 +57,22 @@ class GenzDecodeInputMethodService : InputMethodService(),
     private val store = ViewModelStore()
     override val viewModelStore: ViewModelStore get() = store
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
+    // SupervisorJob: one failed job doesn't kill the others. Cancelled in onDestroy.
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private lateinit var slangDatabase: SlangDatabase
-    private lateinit var slangDetector: SlangDetector
+    private lateinit var services: AppServices
     private lateinit var messageDecoder: MessageDecoder
 
-    private var activeDetectedTerm by mutableStateOf<DetectedTerm?>(null)
+    /** Debounced live-detection job. Each keystroke cancels the previous one. */
+    private var liveJob: Job? = null
+    /** Explain job. A new Explain (or closing the keyboard) cancels the old one. */
+    private var explainJob: Job? = null
+    /** Incremented on every input change; results for an older generation are dropped. */
+    private var inputGeneration = 0L
+    /** False in password/OTP fields and fields that opt out of personalised learning. */
+    private var interpretationAllowed = true
+
+    private var liveTerms by mutableStateOf<List<DetectedTerm>>(emptyList())
     private var clipboardPreview by mutableStateOf<String?>(null)
     private var decodeResult by mutableStateOf<DecodeResult?>(null)
     private var isExplaining by mutableStateOf(false)
@@ -71,10 +85,9 @@ class GenzDecodeInputMethodService : InputMethodService(),
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 
-        slangDatabase = SlangDatabase.getInstance(this)
-        val dao = slangDatabase.slangDao()
-        slangDetector = SlangDetector(dao)
-        messageDecoder = MessageDecoder(dao, slangDetector)
+        services = AppServices.get(this)
+        messageDecoder = services.decoder
+        serviceScope.launch { runCatching { services.warmUp() } }
 
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vibratorManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -115,7 +128,7 @@ class GenzDecodeInputMethodService : InputMethodService(),
 
             setContent {
                 KeyboardView(
-                    activeDetectedTerm = activeDetectedTerm,
+                    liveTerms = liveTerms,
                     clipboardPreview = clipboardPreview,
                     decodeResult = decodeResult,
                     isExplaining = isExplaining,
@@ -126,7 +139,7 @@ class GenzDecodeInputMethodService : InputMethodService(),
                     onSwitchIme = { handleSwitchIme() },
                     onSuggestionClick = { term -> handleSuggestionClick(term) },
                     onExplainClick = { handleExplainTrigger() },
-                    onExplainClipboardClick = { text -> handleExplainText(text) },
+                    onExplainClipboardClick = { _ -> handleExplainText(getClipboardText().orEmpty()) },
                     onCloseExplain = { showExplainSheet = false },
                     onCopyPlainEnglish = { text -> copyToClipboard(text) },
                     onInsertText = { text -> insertTextIntoInput(text) }
@@ -145,14 +158,23 @@ class GenzDecodeInputMethodService : InputMethodService(),
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
 
+        interpretationAllowed = isInterpretationAllowed(info)
         showExplainSheet = false
-        activeDetectedTerm = null
-        checkClipboardForSlang()
-        checkActiveWord()
+        liveTerms = emptyList()
+        if (interpretationAllowed) {
+            checkClipboardForSlang()
+            scheduleLiveDetection(immediate = true)
+        } else {
+            clipboardPreview = null
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        // Keyboard closed or field changed: stop work and clear anything tied to the old field.
+        cancelPendingWork()
+        liveTerms = emptyList()
+        showExplainSheet = false
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
@@ -168,7 +190,8 @@ class GenzDecodeInputMethodService : InputMethodService(),
         candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        checkActiveWord()
+        // Fires after every commit, delete and cursor move, so this is the single trigger for live detection.
+        scheduleLiveDetection()
     }
 
     // Ensure keyboard is always shown as compact bottom view in all apps (no full-screen extract view)
@@ -179,7 +202,6 @@ class GenzDecodeInputMethodService : InputMethodService(),
     private fun handleKeyPress(key: String) {
         vibrateKey()
         currentInputConnection?.commitText(key, 1)
-        checkActiveWord()
     }
 
     private fun handleBackspace() {
@@ -191,7 +213,6 @@ class GenzDecodeInputMethodService : InputMethodService(),
         } else {
             connection.commitText("", 1)
         }
-        checkActiveWord()
     }
 
     private fun handleEnter() {
@@ -221,51 +242,48 @@ class GenzDecodeInputMethodService : InputMethodService(),
         }
     }
 
+    /**
+     * Tapping a suggestion explains it in the context of the sentence being typed.
+     * It never edits the user's text; inserting text is a separate, explicit action in ExplainView.
+     */
     private fun handleSuggestionClick(term: DetectedTerm) {
         vibrateKey()
-        val fullForm = term.fullForm
-        if (fullForm != null) {
-            val connection = currentInputConnection ?: return
-            val lastWord = getLastWordBeforeCursor()
-            if (lastWord.isNotBlank()) {
-                connection.deleteSurroundingText(lastWord.length, 0)
-                connection.commitText(fullForm, 1)
-                activeDetectedTerm = null
-                return
-            }
-        }
-        handleExplainText(term.originalMatchedText)
+        val sentence = currentSentenceText()
+        handleExplainText(if (sentence.isNotBlank()) sentence else term.originalMatchedText)
     }
 
     private fun handleExplainTrigger() {
         vibrateKey()
-        val connection = currentInputConnection
-        val before = connection?.getTextBeforeCursor(300, 0)?.toString() ?: ""
-        val after = connection?.getTextAfterCursor(100, 0)?.toString() ?: ""
-        val fullInput = (before + after).trim()
+        val fullInput = if (interpretationAllowed) {
+            val connection = currentInputConnection
+            val before = connection?.getTextBeforeCursor(MAX_EXPLAIN_BEFORE, 0)?.toString() ?: ""
+            val after = connection?.getTextAfterCursor(MAX_EXPLAIN_AFTER, 0)?.toString() ?: ""
+            (before + after).trim()
+        } else ""
 
-        val textToExplain = if (fullInput.isNotBlank()) {
-            fullInput
-        } else {
-            getClipboardText() ?: ""
-        }
-
+        val textToExplain = fullInput.ifBlank { getClipboardText() ?: "" }
         handleExplainText(textToExplain)
     }
 
     private fun handleExplainText(text: String) {
+        explainJob?.cancel()
         showExplainSheet = true
         isExplaining = true
-        serviceScope.launch {
+        decodeResult = null
+        explainJob = serviceScope.launch {
             try {
-                val result = messageDecoder.decodeMessage(text)
+                services.warmUp()
+                // Explain is user-initiated, so AI may be used if local knowledge isn't enough.
+                val result = withContext(Dispatchers.Default) { messageDecoder.decodeMessage(text, allowAiFallback = true) }
                 decodeResult = result
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 decodeResult = DecodeResult(
                     originalText = text,
                     detectedTerms = emptyList(),
-                    plainEnglish = text,
-                    overallConfidence = 50,
+                    plainEnglish = "Something went wrong while explaining this message.",
+                    overallConfidence = 0,
                     processingSource = "error_fallback"
                 )
             } finally {
@@ -274,23 +292,62 @@ class GenzDecodeInputMethodService : InputMethodService(),
         }
     }
 
-    private fun checkActiveWord() {
-        val word = getLastWordBeforeCursor()
-        if (word.isBlank()) {
-            activeDetectedTerm = null
+    /**
+     * Debounced, cancellable, latest-result-only live detection. Never calls the network.
+     */
+    private fun scheduleLiveDetection(immediate: Boolean = false) {
+        liveJob?.cancel()
+        if (!interpretationAllowed) {
+            liveTerms = emptyList()
             return
         }
-
-        serviceScope.launch {
-            val detected = slangDetector.detectSingleTerm(word)
-            activeDetectedTerm = detected
+        val generation = ++inputGeneration
+        liveJob = serviceScope.launch {
+            if (!immediate) delay(LIVE_DEBOUNCE_MS)
+            val before = currentInputConnection?.getTextBeforeCursor(LIVE_CONTEXT_CHARS, 0)?.toString().orEmpty()
+            if (before.isBlank()) {
+                liveTerms = emptyList()
+                return@launch
+            }
+            val terms = try {
+                services.warmUp()
+                withContext(Dispatchers.Default) { messageDecoder.detectLive(before) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            // Drop stale results: only the newest input may update the bar.
+            if (generation == inputGeneration) liveTerms = terms
         }
     }
 
-    private fun getLastWordBeforeCursor(): String {
-        val text = currentInputConnection?.getTextBeforeCursor(50, 0)?.toString() ?: return ""
-        val match = Regex("([a-zA-Z0-9'💀😭🤡🫠🗿🧢🔥🐐💅✨]+)$").find(text)
-        return match?.value ?: ""
+    private fun currentSentenceText(): String {
+        val before = currentInputConnection?.getTextBeforeCursor(LIVE_CONTEXT_CHARS, 0)?.toString().orEmpty()
+        return com.example.core.detection.SlangDetector.currentSentence(before).orEmpty().trim()
+    }
+
+    /** Respect password/OTP fields and apps that ask keyboards not to learn from the field. */
+    private fun isInterpretationAllowed(info: EditorInfo?): Boolean {
+        if (info == null) return true
+        val cls = info.inputType and InputType.TYPE_MASK_CLASS
+        val variation = info.inputType and InputType.TYPE_MASK_VARIATION
+        val isPassword = (cls == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
+            (cls == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+        val noLearning = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        return !isPassword && !noLearning
+    }
+
+    private fun cancelPendingWork() {
+        inputGeneration++
+        liveJob?.cancel()
+        liveJob = null
+        explainJob?.cancel()
+        explainJob = null
+        isExplaining = false
     }
 
     private fun checkClipboardForSlang() {
@@ -330,10 +387,19 @@ class GenzDecodeInputMethodService : InputMethodService(),
     }
 
     override fun onDestroy() {
+        cancelPendingWork()
+        serviceScope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val LIVE_DEBOUNCE_MS = 200L
+        private const val LIVE_CONTEXT_CHARS = 200
+        private const val MAX_EXPLAIN_BEFORE = 400
+        private const val MAX_EXPLAIN_AFTER = 100
     }
 }

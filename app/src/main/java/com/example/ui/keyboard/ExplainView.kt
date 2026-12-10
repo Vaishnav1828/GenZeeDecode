@@ -50,6 +50,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.model.AiStatus
+import com.example.core.model.ContextClassification
 import com.example.core.model.DecodeResult
 import com.example.core.model.DetectedTerm
 
@@ -199,10 +201,24 @@ fun ExplainView(
                         }
                     }
 
+                    // Be honest about AI use / offline state
+                    decodeResult.aiStatus.userMessage?.let { note ->
+                        item {
+                            Text(
+                                text = note,
+                                color = if (decodeResult.aiStatus == AiStatus.USED) Color(0xFF93C5FD) else Color(0xFFFBBF24),
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_status_note")
+                            )
+                        }
+                    }
+
                     // Detected Slang Section
                     item {
                         Text(
-                            text = "DETECTED SLANG (${decodeResult.detectedTerms.size})",
+                            text = "DETECTED EXPRESSIONS (${decodeResult.detectedTerms.size})",
                             color = Color(0xFF8B5CF6),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -350,11 +366,26 @@ fun SlangItemCard(term: DetectedTerm) {
                     }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
+                if (term.classification == ContextClassification.AMBIGUOUS) {
+                    Text(
+                        text = "UNCLEAR FROM CONTEXT",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 Text(
                     text = term.meaning,
                     color = Color(0xFFE2E8F0),
                     fontSize = 12.sp
                 )
+                if (term.classification == ContextClassification.AMBIGUOUS && term.alternativeMeanings.isNotEmpty()) {
+                    Text(
+                        text = "Possible meanings: " + term.alternativeMeanings.joinToString(" / "),
+                        color = Color(0xFFA59EC2),
+                        fontSize = 11.sp
+                    )
+                }
             }
 
             Column(horizontalAlignment = Alignment.End) {

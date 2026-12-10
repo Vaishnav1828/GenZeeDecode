@@ -23,6 +23,33 @@ object Tokenizer {
         "ate and left no crumbs"
     )
 
+    // Matches, in order: emoji, words (with an inner apostrophe like don't), punctuation clusters.
+    // Compiled once: this runs on every debounced keystroke.
+    private val tokenRegex = Regex(
+        "([\\p{So}\\p{Cn}]|[\uD83C-\uDBFF\uDC00-\uDFFF]+|[\u2600-\u27BF])|([a-zA-Z0-9]+(?:'[a-zA-Z0-9]+)?)|([^\\s\\w]+)"
+    )
+
+    private val SENTENCE_END = Regex("[.!?\\n]+")
+
+    /** Curly apostrophes from phone keyboards are normalised (same length, so offsets stay valid). */
+    fun normalizeApostrophes(text: String): String = text.replace('\u2019', '\'').replace('\u2018', '\'')
+
+    /**
+     * Splits text into sentences and returns each with its start offset in [text].
+     * Context rules look at one sentence at a time so that cues don't leak between sentences.
+     */
+    fun splitSentences(text: String): List<Pair<Int, String>> {
+        val result = mutableListOf<Pair<Int, String>>()
+        var start = 0
+        for (m in SENTENCE_END.findAll(text)) {
+            val end = m.range.last + 1
+            if (text.substring(start, end).isNotBlank()) result.add(start to text.substring(start, end))
+            start = end
+        }
+        if (start < text.length && text.substring(start).isNotBlank()) result.add(start to text.substring(start))
+        return result
+    }
+
     /**
      * Splits text into meaningful tokens including emojis and words,
      * maintaining token positions and normalization.
@@ -31,17 +58,9 @@ object Tokenizer {
         if (text.isBlank()) return emptyList()
 
         val tokens = mutableListOf<TextToken>()
-        var currentIndex = 0
+        val source = normalizeApostrophes(text)
 
-        // Regex that matches:
-        // 1. Emojis
-        // 2. Alphanumeric words (including apostrophes/hyphens inside words like don't)
-        // 3. Punctuation clusters
-        val tokenRegex = Regex(
-            "([\\p{So}\\p{Cn}]|[\uD83C-\uDBFF\uDC00-\uDFFF]+|[\u2600-\u27BF])|([a-zA-Z0-9]+(?:'[a-zA-Z0-9]+)?)|([^\\s\\w]+)"
-        )
-
-        val matches = tokenRegex.findAll(text)
+        val matches = tokenRegex.findAll(source)
         for (match in matches) {
             val raw = match.value
             val isEmoji = EmojiProcessor.containsEmoji(raw)
@@ -66,12 +85,22 @@ object Tokenizer {
     /**
      * Extracts multi-word phrases and individual tokens from input text.
      */
-    fun extractPhrasesAndTokens(text: String, customPhrases: List<String> = emptyList()): List<TextToken> {
-        val phrases = (KNOWN_MULTI_WORD_PHRASES + customPhrases).distinct()
+    fun extractPhrasesAndTokens(
+        text: String,
+        customPhrases: List<String> = emptyList(),
+        includeBuiltInPhrases: Boolean = true
+    ): List<TextToken> {
+        // Longest phrases first so "ate and left no crumbs" wins over "left no crumbs".
+        val builtIn = if (includeBuiltInPhrases) KNOWN_MULTI_WORD_PHRASES else emptyList()
+        val phrases = (builtIn + customPhrases)
+            .map { normalizeApostrophes(it.lowercase().trim()) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedByDescending { it.length }
         val resultTokens = mutableListOf<TextToken>()
         val matchedRanges = mutableListOf<IntRange>()
 
-        val lowerText = text.lowercase()
+        val lowerText = normalizeApostrophes(text).lowercase()
 
         // 1. Detect multi-word phrases first
         for (phrase in phrases) {

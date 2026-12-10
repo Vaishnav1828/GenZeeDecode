@@ -28,7 +28,7 @@ class GreetingScreenshotTest {
     composeTestRule.setContent {
       MyApplicationTheme {
         SuggestionBar(
-          activeDetectedTerm = DetectedTerm(
+          liveTerms = listOf(DetectedTerm(
             term = "cooked",
             originalMatchedText = "cooked",
             meaning = "Performed extremely well",
@@ -36,7 +36,7 @@ class GreetingScreenshotTest {
             category = TermCategory.CONTEXTUAL_EXPRESSION,
             classification = ContextClassification.SLANG,
             confidence = 94
-          ),
+          )),
           clipboardPreview = null,
           onTermClick = {},
           onExplainClick = {},

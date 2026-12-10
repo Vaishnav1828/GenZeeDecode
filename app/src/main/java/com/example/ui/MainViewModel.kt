@@ -6,14 +6,11 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.ai.GeminiAIClient
 import com.example.core.cache.ResultCache
 import com.example.core.database.DefaultSlangData
-import com.example.core.database.SlangDatabase
 import com.example.core.database.SlangEntry
-import com.example.core.database.SlangRepository
-import com.example.core.decoder.MessageDecoder
 import com.example.core.model.DecodeResult
+import com.example.di.AppServices
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,9 +26,10 @@ data class KeyboardSetupStatus(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val database = SlangDatabase.getInstance(application)
-    private val repository = SlangRepository(database.slangDao())
-    private val decoder = MessageDecoder(database.slangDao())
+    // Shared with the keyboard service: one repository, one decoder, one cache.
+    private val services = AppServices.get(application)
+    private val repository = services.repository
+    private val decoder = services.decoder
 
     private val _setupStatus = MutableStateFlow(KeyboardSetupStatus())
     val setupStatus: StateFlow<KeyboardSetupStatus> = _setupStatus.asStateFlow()
@@ -51,7 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isDecoding = MutableStateFlow(false)
     val isDecoding: StateFlow<Boolean> = _isDecoding.asStateFlow()
 
-    private val _cacheStats = MutableStateFlow(ResultCache.getStats())
+    private val _cacheStats = MutableStateFlow(ResultCache.shared.getStats())
     val cacheStats: StateFlow<String> = _cacheStats.asStateFlow()
 
     val slangEntries: StateFlow<List<SlangEntry>> = combine(
@@ -77,6 +75,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshSetupStatus()
+        viewModelScope.launch { runCatching { services.warmUp() } }
         // Auto-decode the initial test text for immediate visual feedback
         decodeTestInput()
     }
@@ -125,9 +124,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isDecoding.value = true
             try {
+                services.warmUp()
                 val result = decoder.decodeMessage(text)
                 _testDecodeResult.value = result
-                _cacheStats.value = ResultCache.getStats()
+                _cacheStats.value = ResultCache.shared.getStats()
             } catch (_: Exception) {
             } finally {
                 _isDecoding.value = false
@@ -140,7 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.insert(
                 SlangEntry(
                     term = term.trim(),
-                    normalizedTerm = term.trim().lowercase(),
+                    normalizedTerm = com.example.core.preprocessing.TextNormalizer.normalizeToken(term.trim()),
                     category = category.lowercase(),
                     fullForm = fullForm?.trim()?.ifBlank { null },
                     genZMeaning = meaning.trim(),
@@ -158,9 +158,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCache() {
-        ResultCache.clear()
-        _cacheStats.value = ResultCache.getStats()
+        ResultCache.shared.clear()
+        _cacheStats.value = ResultCache.shared.getStats()
     }
 
-    fun isAiConfigured(): Boolean = GeminiAIClient.isConfigured()
+    fun isAiConfigured(): Boolean = services.aiClient.isAvailable()
 }
