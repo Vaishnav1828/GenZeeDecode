@@ -32,6 +32,13 @@ interface SlangDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entries: List<SlangEntry>)
 
+    /** Seeding: adds missing default entries, leaves existing (possibly user-edited) rows alone. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnoringExisting(entries: List<SlangEntry>): List<Long>
+
+    @Query("SELECT normalizedTerm FROM slang_entries WHERE normalizedTerm LIKE '% %'")
+    suspend fun getMultiWordTerms(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: SlangEntry): Long
 

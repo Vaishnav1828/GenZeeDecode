@@ -1771,6 +1771,40 @@ object DefaultSlangData {
                 genZMeaning = "Mewing gesture, keeping focus, quiet determination, or secret keeping",
                 examples = "🤫🧏",
                 confidence = 0.97
+            ),
+
+            // ==========================================
+            // Context-dependent everyday words (resolved by ContextResolver)
+            // ==========================================
+            SlangEntry(
+                term = "fire",
+                normalizedTerm = "fire",
+                category = "slang",
+                fullForm = "Excellent",
+                literalMeaning = "Flames / burning",
+                genZMeaning = "Excellent, amazing or impressive ('that song is fire')",
+                examples = "NGL that new album is fire 🔥",
+                confidence = 0.9
+            ),
+            SlangEntry(
+                term = "sick",
+                normalizedTerm = "sick",
+                category = "slang",
+                fullForm = "Really Cool",
+                literalMeaning = "Ill / unwell",
+                genZMeaning = "Extremely cool or impressive ('that trick was sick')",
+                examples = "That kickflip was sick bro",
+                confidence = 0.85
+            ),
+            SlangEntry(
+                term = "🥶",
+                normalizedTerm = "🥶",
+                category = "emoji",
+                fullForm = "Cold Face",
+                literalMeaning = "Feeling very cold",
+                genZMeaning = "Ice cold: impressive, ruthless or cool",
+                examples = "That finish was cold 🥶",
+                confidence = 0.9
             )
         )
     }

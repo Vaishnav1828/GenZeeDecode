@@ -2,85 +2,81 @@ package com.example.core.cache
 
 import com.example.core.model.DecodeResult
 import com.example.core.model.DetectedTerm
-import java.util.concurrent.ConcurrentHashMap
 
-object ResultCache {
+/**
+ * Small in-memory LRU cache with expiry.
+ *
+ * Keys always include the normalized *sentence*, never just a word, so "cooked = did amazingly"
+ * from "Bro cooked in that match" can never be reused for "I cooked dinner".
+ * Nothing is written to disk, so private messages are not retained after the process ends.
+ */
+class ResultCache(
+    private val maxEntries: Int = 200,
+    private val ttlMillis: Long = 30 * 60 * 1000L,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private data class Entry<T>(val value: T, val storedAt: Long)
 
-    private const val MAX_ENTRIES = 200
+    private val decodeCache = object : LinkedHashMap<String, Entry<DecodeResult>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<DecodeResult>>?) = size > maxEntries
+    }
+    private val liveCache = object : LinkedHashMap<String, Entry<List<DetectedTerm>>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<List<DetectedTerm>>>?) = size > maxEntries
+    }
 
-    private val termCache = ConcurrentHashMap<String, DetectedTerm>()
-    private val fullDecodeCache = ConcurrentHashMap<String, DecodeResult>()
-
-    var cacheHits: Long = 0
+    @Volatile var cacheHits: Long = 0
         private set
-    var cacheMisses: Long = 0
+    @Volatile var cacheMisses: Long = 0
         private set
 
-    fun getTerm(normalizedTerm: String, sentenceContext: String): DetectedTerm? {
-        val key = buildKey(normalizedTerm, sentenceContext)
-        val cached = termCache[key]
-        if (cached != null) {
-            cacheHits++
-            return cached.copy(source = "cache")
-        }
-        cacheMisses++
-        return null
+    @Synchronized
+    fun getDecodeResult(key: String): DecodeResult? {
+        val hit = decodeCache[key]?.takeIf { clock() - it.storedAt <= ttlMillis }
+        if (hit == null) { decodeCache.remove(key); cacheMisses++; return null }
+        cacheHits++
+        return hit.value.copy(processingSource = "cache")
     }
 
-    fun putTerm(normalizedTerm: String, sentenceContext: String, result: DetectedTerm) {
-        if (termCache.size >= MAX_ENTRIES) {
-            // Trim half the cache if it grows too large
-            val iterator = termCache.keys().asIterator()
-            var count = 0
-            while (iterator.hasNext() && count < MAX_ENTRIES / 2) {
-                iterator.next()
-                iterator.remove()
-                count++
-            }
-        }
-        val key = buildKey(normalizedTerm, sentenceContext)
-        termCache[key] = result
+    @Synchronized
+    fun putDecodeResult(key: String, result: DecodeResult) {
+        decodeCache[key] = Entry(result, clock())
     }
 
-    fun getDecodeResult(text: String): DecodeResult? {
-        val key = text.trim().lowercase()
-        val cached = fullDecodeCache[key]
-        if (cached != null) {
-            cacheHits++
-            return cached.copy(processingSource = "cache")
-        }
-        cacheMisses++
-        return null
+    @Synchronized
+    fun getLiveTerms(sentenceKey: String): List<DetectedTerm>? {
+        val hit = liveCache[sentenceKey]?.takeIf { clock() - it.storedAt <= ttlMillis }
+        if (hit == null) { liveCache.remove(sentenceKey); return null }
+        return hit.value
     }
 
-    fun putDecodeResult(text: String, result: DecodeResult) {
-        if (fullDecodeCache.size >= MAX_ENTRIES) {
-            val iterator = fullDecodeCache.keys().asIterator()
-            var count = 0
-            while (iterator.hasNext() && count < MAX_ENTRIES / 2) {
-                iterator.next()
-                iterator.remove()
-                count++
-            }
-        }
-        val key = text.trim().lowercase()
-        fullDecodeCache[key] = result
+    @Synchronized
+    fun putLiveTerms(sentenceKey: String, terms: List<DetectedTerm>) {
+        liveCache[sentenceKey] = Entry(terms, clock())
     }
 
+    @Synchronized
     fun clear() {
-        termCache.clear()
-        fullDecodeCache.clear()
+        decodeCache.clear()
+        liveCache.clear()
         cacheHits = 0
         cacheMisses = 0
     }
 
+    @Synchronized
     fun getStats(): String {
         val total = cacheHits + cacheMisses
         val hitRate = if (total > 0) (cacheHits * 100 / total) else 0
-        return "Cached items: ${termCache.size + fullDecodeCache.size} | Hits: $cacheHits | Hit rate: $hitRate%"
+        return "Cached items: ${decodeCache.size + liveCache.size} | Hits: $cacheHits | Hit rate: $hitRate%"
     }
 
-    private fun buildKey(term: String, sentence: String): String {
-        return "${term.trim().lowercase()}::${sentence.trim().lowercase()}"
+    companion object {
+        /** Process-wide cache shared by the keyboard and the app screens. */
+        val shared = ResultCache()
+
+        /** Normalizes a message into a cache key: same meaning-relevant text → same key. */
+        fun keyFor(text: String, mode: String): String =
+            mode + "::" + text.trim().lowercase()
+                .replace('’', '\'')
+                .replace(Regex("\\s+"), " ")
     }
 }

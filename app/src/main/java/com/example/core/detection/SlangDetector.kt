@@ -1,124 +1,117 @@
 package com.example.core.detection
 
+import com.example.core.context.ContextAnalysisResult
 import com.example.core.context.ContextResolver
-import com.example.core.database.SlangDao
 import com.example.core.database.SlangEntry
+import com.example.core.database.SlangLookup
 import com.example.core.model.ContextClassification
 import com.example.core.model.DetectedTerm
-import com.example.core.model.TermCategory
-import com.example.core.preprocessing.TextNormalizer
 import com.example.core.preprocessing.Tokenizer
 
-import java.util.concurrent.ConcurrentHashMap
-import java.util.Collections
-
-class SlangDetector(private val slangDao: SlangDao) {
-
-    // Fast in-memory cache for O(1) live keystroke lookups
-    private val memoryCache = ConcurrentHashMap<String, SlangEntry>()
-    private val negativeCache = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-
-    private suspend fun getCachedOrFetch(normalized: String): SlangEntry? {
-        if (negativeCache.contains(normalized)) return null
-        val cached = memoryCache[normalized]
-        if (cached != null) return cached
-
-        val fromDb = slangDao.findByNormalizedTerm(normalized)
-        if (fromDb != null) {
-            memoryCache[normalized] = fromDb
-            return fromDb
-        } else {
-            if (negativeCache.size < 3000) {
-                negativeCache.add(normalized)
-            }
-            return null
-        }
-    }
+/**
+ * Finds known expressions in text and resolves what each one means *in its sentence*.
+ *
+ * All database access goes through [SlangLookup] (the repository), never the DAO.
+ */
+class SlangDetector(private val lookup: SlangLookup) {
 
     /**
-     * Detects slang in a piece of text (single word or full message).
-     * Disambiguates literal vs slang context and removes redundant duplicates.
+     * Detects expressions in a whole message. LITERAL uses ("I cooked dinner") are left out;
+     * SLANG and AMBIGUOUS uses are returned in the order they appear.
      */
     suspend fun detect(text: String): List<DetectedTerm> {
         if (text.isBlank()) return emptyList()
+        val source = Tokenizer.normalizeApostrophes(text)
+        val phrases = lookup.multiWordPhrases()
 
-        // 1. Tokenize into multi-word phrases and individual tokens
-        val tokens = Tokenizer.extractPhrasesAndTokens(text)
-        if (tokens.isEmpty()) return emptyList()
+        val detected = mutableListOf<DetectedTerm>()
+        val seen = mutableSetOf<String>()
 
-        val detectedList = mutableListOf<DetectedTerm>()
-        val seenNormalizedTerms = mutableSetOf<String>()
-        val allNormalizedWords = tokens.map { it.normalizedText }
+        for ((offset, sentence) in Tokenizer.splitSentences(source)) {
+            // Only phrases that exist in the dictionary: an unknown phrase token would hide the
+            // known words inside it.
+            val tokens = Tokenizer.extractPhrasesAndTokens(sentence, phrases, includeBuiltInPhrases = false)
+            if (tokens.isEmpty()) continue
+            val normalized = tokens.map { it.normalizedText }
+            val entries = lookup.findAll(normalized)
 
-        for ((index, token) in tokens.withIndex()) {
-            val normalized = token.normalizedText
-            if (normalized.isBlank()) continue
+            for ((index, token) in tokens.withIndex()) {
+                val entry = entries[token.normalizedText] ?: continue
+                if (token.normalizedText in seen) continue
 
-            // Check if already detected to avoid duplicates (Req 15)
-            if (seenNormalizedTerms.contains(normalized)) {
-                continue
-            }
-
-            // Lookup in Room database via fast cache
-            val entry: SlangEntry? = getCachedOrFetch(normalized)
-
-            if (entry != null) {
-                // Perform Context Analysis (Req 11)
-                val contextResult = ContextResolver.analyzeContext(
+                val analysis = ContextResolver.analyzeContext(
                     term = entry.term,
                     normalizedTerm = entry.normalizedTerm,
-                    fullSentence = text,
+                    fullSentence = sentence,
                     tokenIndex = index,
-                    allTokens = allNormalizedWords,
+                    allTokens = normalized,
                     defaultGenZMeaning = entry.genZMeaning,
-                    literalMeaning = entry.literalMeaning
+                    literalMeaning = entry.literalMeaning,
+                    rawToken = token.rawText,
+                    category = entry.category
                 )
+                if (analysis.classification == ContextClassification.LITERAL) continue
 
-                // Only include if classified as SLANG or AMBIGUOUS (filter out pure LITERAL uses like "I cooked dinner")
-                if (contextResult.isSlang || contextResult.classification != ContextClassification.LITERAL) {
-                    val detected = DetectedTerm(
-                        term = entry.term,
-                        originalMatchedText = token.rawText,
-                        meaning = contextResult.contextualMeaning,
-                        fullForm = entry.fullForm,
-                        category = entry.toTermCategory(),
-                        classification = contextResult.classification,
-                        confidence = (entry.confidence * 100).toInt().coerceAtMost(contextResult.confidence),
-                        source = "local_database",
-                        literalMeaning = entry.literalMeaning,
-                        example = entry.examples
-                    )
-                    detectedList.add(detected)
-                    seenNormalizedTerms.add(normalized)
-                }
-            } else if (token.isEmoji) {
-                // Unknown emoji - skip unless in DB
+                detected.add(toDetectedTerm(entry, token.rawText, analysis, offset + token.startIndex))
+                seen.add(token.normalizedText)
             }
         }
-
-        return detectedList
+        return detected
     }
 
     /**
-     * Fast live typing detector for the word currently being typed at cursor.
+     * Live-typing detection. Looks at the sentence currently being typed (not just the last word),
+     * so "I cooked dinner" shows nothing while "Bro cooked in that match" shows the slang meaning.
+     *
+     * @param textBeforeCursor text before the cursor (the IME passes at most a few hundred chars)
+     * @return up to [maxTerms] terms, most recently typed first
      */
-    suspend fun detectSingleTerm(rawWord: String): DetectedTerm? {
-        val normalized = TextNormalizer.normalizeToken(rawWord)
-        if (normalized.isBlank()) return null
+    suspend fun detectLive(textBeforeCursor: String, maxTerms: Int = 3): List<DetectedTerm> {
+        val sentence = currentSentence(textBeforeCursor) ?: return emptyList()
+        return detect(sentence).sortedByDescending { it.startIndex }.take(maxTerms)
+    }
 
-        val entry = getCachedOrFetch(normalized) ?: return null
+    private fun toDetectedTerm(
+        entry: SlangEntry,
+        rawText: String,
+        analysis: ContextAnalysisResult,
+        startIndex: Int
+    ): DetectedTerm {
+        val isAbbreviation = entry.category.equals("abbreviation", ignoreCase = true)
+        val fullForm = when {
+            isAbbreviation && analysis.classification == ContextClassification.SLANG -> entry.fullForm
+            analysis.senseResolved -> null // the contextual meaning is more accurate than a fixed label
+            else -> entry.fullForm
+        }
+        val gloss = analysis.inlineGloss
+            ?: InlineGlosses.forTerm(entry.normalizedTerm)
+            ?: if (isAbbreviation) entry.fullForm?.lowercase() else null
 
         return DetectedTerm(
             term = entry.term,
-            originalMatchedText = rawWord,
-            meaning = entry.genZMeaning,
-            fullForm = entry.fullForm,
+            originalMatchedText = rawText,
+            meaning = analysis.contextualMeaning,
+            fullForm = fullForm,
             category = entry.toTermCategory(),
-            classification = ContextClassification.SLANG,
-            confidence = (entry.confidence * 100).toInt(),
-            source = "local_database",
+            classification = analysis.classification,
+            confidence = minOf((entry.confidence * 100).toInt(), analysis.confidence),
+            source = if (analysis.senseResolved) "context_resolver" else "local_database",
             literalMeaning = entry.literalMeaning,
-            example = entry.examples
+            example = entry.examples,
+            alternativeMeanings = analysis.alternativeMeanings,
+            inlineGloss = gloss,
+            startIndex = startIndex
         )
+    }
+
+    companion object {
+        private const val LIVE_WINDOW = 200
+
+        /** The last non-blank sentence in the text before the cursor (bounded to [LIVE_WINDOW] chars). */
+        fun currentSentence(textBeforeCursor: String): String? {
+            val window = textBeforeCursor.takeLast(LIVE_WINDOW)
+            if (window.isBlank()) return null
+            return Tokenizer.splitSentences(window).lastOrNull()?.second?.takeIf { it.isNotBlank() }
+        }
     }
 }
