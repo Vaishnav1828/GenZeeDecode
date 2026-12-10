@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Outer Speech Bubble / Chat Frame -->
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M32,28 h44 c6.63,0 12,5.37 12,12 v24 c0,6.63 -5.37,12 -12,12 h-26 l-12,10 v-10 h-6 c-6.63,0 -12,-5.37 -12,-12 v-24 c0,-6.63 5.37,-12 12,-12 z"
+        android:fillAlpha="0.12"/>
+
+    <!-- Main Keyboard Device Plate -->
+    <path
+        android:fillColor="#8B5CF6"
+        android:pathData="M27,37 h54 c4.42,0 8,3.58 8,8 v26 c0,4.42 -3.58,8 -8,8 h-54 c-4.42,0 -8,-3.58 -8,-8 v-26 c0,-4.42 3.58,-8 8,-8 z" />
+
+    <!-- Keyboard Inner Screen/Plate Surface -->
+    <path
+        android:fillColor="#EDE9FE"
+        android:pathData="M29,39 h50 c3.31,0 6,2.69 6,6 v22 c0,3.31 -2.69,6 -6,6 h-50 c-3.31,0 -6,-2.69 -6,-6 v-22 c0,-3.31 2.69,-6 6,-6 z" />
+
+    <!-- Key Row 1 -->
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M33,44 h6 v5 h-6 z M42,44 h6 v5 h-6 z M51,44 h6 v5 h-6 z M60,44 h6 v5 h-6 z M69,44 h6 v5 h-6 z" />
+
+    <!-- Key Row 2 -->
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M36,52 h6 v5 h-6 z M45,52 h6 v5 h-6 z M54,52 h6 v5 h-6 z M63,52 h6 v5 h-6 z M72,52 h4 v5 h-4 z" />
+
+    <!-- Space Bar Row -->
+    <path
+        android:fillColor="#6D28D9"
+        android:pathData="M40,60 h28 v4 h-28 z" />
+
+    <!-- Sparkle Decode Star (Top Right) -->
+    <!-- Center star -->
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M78,24 C78,29 82,33 87,33 C82,33 78,37 78,42 C78,37 74,33 69,33 C74,33 78,29 78,24 Z" />
+
+    <!-- Small accent sparkle -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M66,22 C66,24.5 68,26.5 70.5,26.5 C68,26.5 66,28.5 66,31 C66,28.5 64,26.5 61.5,26.5 C64,26.5 66,24.5 66,22 Z" />
+
+</vector>

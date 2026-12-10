@@ -1,0 +1,7 @@
+{
+  "name": "GenzDecode",
+  "description": "AI-Powered Gen Z Language Decoder Keyboard with real-time slang detection, context analysis, and plain English translation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
