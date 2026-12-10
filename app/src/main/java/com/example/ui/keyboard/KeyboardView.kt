@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun KeyboardView(
-    activeDetectedTerm: DetectedTerm?,
+    liveTerms: List<DetectedTerm>,
     clipboardPreview: String?,
     decodeResult: DecodeResult?,
     isExplaining: Boolean,
@@ -59,7 +59,7 @@ fun KeyboardView(
             } else {
                 // Top Suggestion & Explain trigger bar
                 SuggestionBar(
-                    activeDetectedTerm = activeDetectedTerm,
+                    liveTerms = liveTerms,
                     clipboardPreview = clipboardPreview,
                     onTermClick = onSuggestionClick,
                     onExplainClick = onExplainClick,
